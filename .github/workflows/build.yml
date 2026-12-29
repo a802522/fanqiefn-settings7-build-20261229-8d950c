@@ -24,7 +24,7 @@ jobs:
           echo "project dir: $DIR"
           cd "$DIR"
           make clean all ADDITIONAL_CFLAGS=-Wno-error=unused-function
-          DYLIB=$(find .theos -name 'fanqiefn.dylib' | sort | head -n 1)
+          DYLIB=$(find .theos -name 'fanqiefn.dylib' -exec ls -S {} + | head -n 1)
           echo "dylib: $DYLIB"
           test -n "$DYLIB"
           cp "$DYLIB" "$GITHUB_WORKSPACE/fanqiefn.dylib"
