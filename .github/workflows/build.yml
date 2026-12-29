@@ -1,0 +1,35 @@
+name: build
+on:
+  push:
+  workflow_dispatch:
+jobs:
+  build:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [macos-latest, macos-26]
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install theos and ldid
+        run: |
+          brew install ldid
+          git clone --depth 1 --recursive https://github.com/theos/theos.git "$HOME/theos"
+      - name: Unzip source
+        run: unzip -q source.zip -d src
+      - name: Build
+        run: |
+          export THEOS="$HOME/theos"
+          DIR=$(dirname "$(find src -name Makefile | head -n 1)")
+          echo "project dir: $DIR"
+          cd "$DIR"
+          make clean all ADDITIONAL_CFLAGS=-Wno-error=unused-function
+          DYLIB=$(find .theos -name 'fanqiefn.dylib' | sort | head -n 1)
+          echo "dylib: $DYLIB"
+          test -n "$DYLIB"
+          cp "$DYLIB" "$GITHUB_WORKSPACE/fanqiefn.dylib"
+          file "$GITHUB_WORKSPACE/fanqiefn.dylib"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: fanqiefn-dylib-${{ matrix.os }}
+          path: fanqiefn.dylib
