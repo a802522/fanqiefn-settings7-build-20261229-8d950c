@@ -1,0 +1,86 @@
+#import <UIKit/UIKit.h>
+#import "../Original/FNSettings.h"
+#import "../Original/SettingsCatalog.h"
+
+// Links the product library; never imports implementation files or installs an entry.
+static void finishLab(NSString *message){
+    NSLog(@"D1: %@",message);
+    NSString *path=[NSHomeDirectory() stringByAppendingPathComponent:@"Documents/check.txt"];
+    [message writeToFile:path atomically:YES encoding:NSUTF8StringEncoding error:NULL];
+}
+#define REQUIRE(expr) do { if(!(expr)){finishLab([NSString stringWithFormat:@"FAIL %d: %s",__LINE__,#expr]);return;} } while(0)
+static UIControl *control(UIView *view,NSString *name){
+    if([view isKindOfClass:UIControl.class] && [view.accessibilityIdentifier isEqual:name])return (UIControl *)view;
+    for(UIView *child in view.subviews){UIControl *c=control(child,name);if(c)return c;}
+    return nil;
+}
+static void replay(UIAction *action){
+    UIButton *sender=[UIButton buttonWithType:UIButtonTypeSystem];
+    [sender addAction:action forControlEvents:UIControlEventTouchUpInside];
+    [sender sendActionsForControlEvents:UIControlEventTouchUpInside];
+}
+static void checkMenu(UINavigationController *nav,UITabBarController *tabs){
+    REQUIRE([nav isKindOfClass:UINavigationController.class]);
+    UIViewController *settings=nav.topViewController;
+    REQUIRE([settings.title isEqual:@"番茄净化"]);
+    REQUIRE([settings.navigationItem.prompt isEqual:@"D1 · 标准底栏已连接"]);
+    REQUIRE(!control(settings.view,@"glass.displayMode"));
+    UISwitch *glass=(UISwitch *)control(settings.view,@"fn.switch.enabled");
+    REQUIRE([glass isKindOfClass:UISwitch.class]);
+    glass.on=YES;[glass sendActionsForControlEvents:UIControlEventValueChanged];
+    REQUIRE(FNReadSettings().enabled);
+    UIControl *link=control(settings.view,@"fn.parameters");REQUIRE(link);
+    NSArray *names=@[@"图标",@"文字",@"图文"];
+    FNGlassMode modes[]={FNGlassIconOnly,FNGlassTextOnly,FNGlassTextAndIcon};
+    for(NSUInteger i=0;i<3;i++){
+        [link sendActionsForControlEvents:UIControlEventTouchUpInside];
+        UIViewController *page=nav.topViewController;
+        REQUIRE([page.title isEqual:@"液态玻璃参数调节"]);
+        UIButton *menu=(UIButton *)control(page.view,@"glass.displayMode");
+        REQUIRE(menu && menu.showsMenuAsPrimaryAction && menu.menu.children.count==3);
+        UIAction *option=(UIAction *)menu.menu.children[i];
+        REQUIRE([option.title isEqual:names[i]]);
+        FNGlassMode before=FNReadGlassMode();replay(option);
+        REQUIRE([menu.accessibilityValue isEqual:names[i]] && FNReadGlassMode()==before);
+        REQUIRE(page.navigationItem.rightBarButtonItem.primaryAction);
+        replay(page.navigationItem.rightBarButtonItem.primaryAction);
+        REQUIRE(nav.topViewController==settings && FNReadGlassMode()==modes[i]);
+        REQUIRE(tabs.viewControllers.count==5);
+        for(UIViewController *vc in tabs.viewControllers){
+            UITabBarItem *item=vc.tabBarItem;
+            REQUIRE((item.image!=nil)==fnGlassShowsIcon(modes[i]));
+            REQUIRE((item.selectedImage!=nil)==fnGlassShowsIcon(modes[i]));
+            REQUIRE((item.title.length>0)==fnGlassShowsText(modes[i]));
+        }
+    }
+    glass.on=NO;[glass sendActionsForControlEvents:UIControlEventValueChanged];
+    for(UIViewController *vc in tabs.viewControllers)REQUIRE(vc.tabBarItem.title.length && !vc.tabBarItem.image);
+    finishLab(@"PASS D1 entry menu 3-modes restore");
+}
+@interface D1App : UIResponder <UIApplicationDelegate>
+@property(nonatomic,strong) UIWindow *window;
+@end
+@implementation D1App
+- (BOOL)application:(UIApplication *)app didFinishLaunchingWithOptions:(NSDictionary *)options {
+    UITabBarController *tabs=[UITabBarController new];
+    NSMutableArray *pages=[NSMutableArray array];
+    for(NSString *name in fnBottomLabels()){
+        UIViewController *vc=[UIViewController new];
+        vc.tabBarItem=[[UITabBarItem alloc] initWithTitle:name image:nil tag:pages.count];
+        [pages addObject:vc];
+    }
+    tabs.viewControllers=pages;
+    self.window=[[UIWindow alloc] initWithFrame:UIScreen.mainScreen.bounds];
+    self.window.rootViewController=tabs;[self.window makeKeyAndVisible];
+    dispatch_after(dispatch_time(DISPATCH_TIME_NOW,4*NSEC_PER_SEC),dispatch_get_main_queue(),^{
+        UIControl *button=control(self.window,@"fn.device.entry");REQUIRE(button && button.window && !button.hidden);
+        [UIView setAnimationsEnabled:NO];
+        [button sendActionsForControlEvents:UIControlEventTouchUpInside];
+        dispatch_after(dispatch_time(DISPATCH_TIME_NOW,NSEC_PER_SEC),dispatch_get_main_queue(),^{
+            checkMenu((UINavigationController *)tabs.presentedViewController,tabs);
+        });
+    });
+    return YES;
+}
+@end
+int main(int argc,char **argv){@autoreleasepool{return UIApplicationMain(argc,argv,nil,NSStringFromClass(D1App.class));}}

@@ -1,0 +1,34 @@
+name: D1 iPhone dylib
+on:
+  workflow_dispatch:
+  push:
+    branches: [main, master]
+permissions:
+  contents: read
+jobs:
+  build-and-smoke:
+    runs-on: macos-15
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Check sources
+        run: |
+          python3 check.py
+          python3 audit.py --check
+          python3 tests/catalog.py
+          python3 tests/dock-picker.py
+          python3 ci/check-ci.py
+          bash -n ci/build.sh
+      - name: Build device libraries and run linked simulator app
+        run: bash ci/build.sh
+      - name: Publish only after simulator success
+        uses: actions/upload-artifact@v4
+        with:
+          name: fanqiefn-D1-iphone-${{ github.run_number }}
+          path: |
+            dist/fanqiefn.dylib
+            dist/build.txt
+          if-no-files-found: error
+          retention-days: 7

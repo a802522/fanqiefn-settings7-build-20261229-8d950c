@@ -1,0 +1,254 @@
+// Standalone simulator regression executable. Import the production store once
+// so this fixture exercises fnCommit, not a copied implementation.
+#import "../Original/FNConfigFileOperation.m"
+#include <stdlib.h>
+#define CHECK(condition) do { if(!(condition)){ NSLog(@"FAIL line %d: %s",__LINE__,#condition); abort(); } } while(0)
+
+static NSUInteger previewPartCount(UIView *view,BOOL glyph){
+    if(view.hidden)return 0;
+    BOOL match=glyph?([view.accessibilityIdentifier hasPrefix:@"glass.preview."] && [view isKindOfClass:UIImageView.class] && [(UIImageView *)view image]!=nil):
+        [view.accessibilityIdentifier isEqual:@"glass.preview.caption"];
+    NSUInteger count=match?1:0;
+    for(UIView *child in view.subviews)count+=previewPartCount(child,glyph);
+    return count;
+}
+static UIButton *findDockMenu(UIView *root){
+    if([root isKindOfClass:UIButton.class] && [root.accessibilityIdentifier isEqual:FNGlassModeKey])return (UIButton *)root;
+    for(UIView *child in root.subviews){
+        UIButton *found=findDockMenu(child);
+        if(found)return found;
+    }
+    return nil;
+}
+static void checkDockMenu(UIViewController *main,FNGlassMode mode,NSUInteger checked){
+    UIViewController *parameters=fnParameters(main);
+    UIButton *button=findDockMenu(parameters.view);
+    CHECK(button && button.showsMenuAsPrimaryAction && button.menu.children.count==3);
+    NSArray *names=@[@"图标",@"文字",@"图文"];
+    CHECK([button.accessibilityValue isEqual:names[checked]]);
+    for(NSUInteger i=0;i<3;i++){
+        UIAction *action=(UIAction *)button.menu.children[i];
+        CHECK([action.title isEqual:names[i]]);
+        CHECK(action.state==(i==checked?UIMenuElementStateOn:UIMenuElementStateOff));
+    }
+    CHECK(previewPartCount(parameters.view,YES)==(fnGlassShowsIcon(mode)?3:0));
+    CHECK(previewPartCount(parameters.view,NO)==(fnGlassShowsText(mode)?3:0));
+    CHECK(FNReadGlassMode()==mode);
+}
+static void verifyGlassArtwork(void){
+    CHECK(fnCommit(nil,nil,YES));
+    NSArray *names=@[@"book",@"play.rectangle",@"gift",@"books.vertical",@"person"];
+    for(NSInteger i=0;i<(NSInteger)names.count;i++){
+        CHECK([fnGlassSymbolForSlot(i) isEqual:names[i]]);
+        CHECK(fnGlassGlyph(names[i],NO,22).renderingMode==UIImageRenderingModeAlwaysTemplate);
+        CHECK(fnGlassGlyph(names[i],YES,22));
+    }
+    CHECK(!fnGlassSymbolForSlot(-1) && !fnGlassSymbolForSlot(5));
+    CHECK(fnGlassGlyph(@"not.a.real.symbol",YES,20));
+    FNGlassPreviewView *preview=[[FNGlassPreviewView alloc] initWithSelection:YES];
+    // Confirm the rendered foreground contains all three icons, not just its accessibility text.
+    CHECK(previewPartCount(preview,YES)==3 && previewPartCount(preview,NO)==3);
+    FNPreviewSetMode(preview,FNGlassIconOnly);
+    CHECK(previewPartCount(preview,YES)==3 && previewPartCount(preview,NO)==0);
+    FNPreviewSetMode(preview,FNGlassTextOnly);
+    CHECK(previewPartCount(preview,YES)==0 && previewPartCount(preview,NO)==3);
+    CHECK(FNReadGlassMode()==FNGlassTextAndIcon); // Draft does not persist.
+
+    UITabBarController *tabs=[UITabBarController new];
+    UIViewController *profile=[UIViewController new],*extra=[UIViewController new],*store=[UIViewController new];
+    profile.tabBarItem=[[UITabBarItem alloc] initWithTitle:@"我的" image:nil tag:0];
+    UIImage *original=[UIImage systemImageNamed:@"star"];
+    UIImage *selected=[UIImage systemImageNamed:@"star.fill"];
+    extra.tabBarItem=[[UITabBarItem alloc] initWithTitle:@"保留" image:original selectedImage:selected];
+    store.tabBarItem=[[UITabBarItem alloc] initWithTitle:@"书城" image:original selectedImage:selected];
+    original=store.tabBarItem.image;selected=store.tabBarItem.selectedImage;
+    UIImage *extraImage=extra.tabBarItem.image,*extraSelected=extra.tabBarItem.selectedImage;
+    tabs.viewControllers=@[profile,extra,store];
+    CHECK(FNBindBottomTabs(tabs,@[@4,@(-1),@0]));
+    CHECK(!profile.tabBarItem.image && store.tabBarItem.image==original);
+    CHECK(fnCommit(nil,@{@"enabled":@YES},NO));
+    CHECK(profile.tabBarItem.image && profile.tabBarItem.selectedImage);
+    CHECK(store.tabBarItem.image!=original && store.tabBarItem.selectedImage!=selected);
+    CHECK(extra.tabBarItem.image==extraImage && extra.tabBarItem.selectedImage==extraSelected);
+    CHECK([profile.tabBarItem.title isEqual:@"我的"]);
+    UIViewController *page=FNMakeSettings();
+    CHECK(!findDockMenu(page.view));
+    checkDockMenu(page,FNGlassTextAndIcon,2);
+    CHECK(fnCommit(page,@{FNGlassModeKey:@(FNGlassIconOnly)},NO));
+    checkDockMenu(page,FNGlassIconOnly,0);
+    CHECK(FNReadGlassMode()==FNGlassIconOnly);
+    CHECK(!profile.tabBarItem.title.length && profile.tabBarItem.image && [profile.tabBarItem.accessibilityLabel isEqual:@"我的"]);
+    CHECK([extra.tabBarItem.title isEqual:@"保留"] && extra.tabBarItem.image==extraImage);
+    CHECK(fnCommit(page,@{FNGlassModeKey:@(FNGlassTextOnly)},NO));
+    checkDockMenu(page,FNGlassTextOnly,1);
+    CHECK(FNReadGlassMode()==FNGlassTextOnly);
+    CHECK([profile.tabBarItem.title isEqual:@"我的"] && !profile.tabBarItem.image && !profile.tabBarItem.selectedImage);
+    CHECK([store.tabBarItem.title isEqual:@"书城"] && !store.tabBarItem.image && !store.tabBarItem.selectedImage);
+    CHECK(fnCommit(page,@{@"master":@NO},NO));
+    CHECK(FNReadGlassMode()==FNGlassTextOnly && store.tabBarItem.image==original);
+    CHECK(fnCommit(page,@{@"master":@YES},NO));
+    CHECK(FNReadGlassMode()==FNGlassTextOnly && !store.tabBarItem.image);
+    FNUnbindBottomTabs(tabs);
+    CHECK(FNBindBottomTabs(tabs,@[@4,@(-1),@0]));
+    CHECK(!store.tabBarItem.image && [store.tabBarItem.title isEqual:@"书城"]);
+    CHECK(fnCommit(page,@{FNGlassModeKey:@(FNGlassTextAndIcon)},NO));
+    CHECK(FNReadGlassMode()==FNGlassTextAndIcon);
+    CHECK(profile.tabBarItem.image && [profile.tabBarItem.title isEqual:@"我的"]);
+    CHECK(fnCommit(nil,@{FNBottom:@16},NO));
+    CHECK(fnSameTabList(tabs.viewControllers,@[extra,store]));
+    CHECK(fnCommit(nil,@{FNBottom:@0},NO));
+    CHECK(profile.tabBarItem.image);
+    CHECK(fnCommit(nil,@{@"enabled":@NO},NO));
+    CHECK(!profile.tabBarItem.image && store.tabBarItem.image==original && store.tabBarItem.selectedImage==selected);
+    CHECK(fnCommit(nil,@{@"enabled":@YES},NO));
+    CHECK(fnCommit(nil,@{@"master":@NO},NO));
+    CHECK(!profile.tabBarItem.image && store.tabBarItem.image==original && store.tabBarItem.selectedImage==selected);
+    CHECK(fnCommit(nil,@{@"master":@YES},NO));
+    CHECK(profile.tabBarItem.image);
+    CHECK(FNBindBottomTabs(tabs,@[@4,@(-1),@0]));
+    store.tabBarItem.image=[UIImage systemImageNamed:@"heart"];
+    UIImage *replacement=store.tabBarItem.image;
+    FNUnbindBottomTabs(tabs);
+    CHECK(!profile.tabBarItem.image && store.tabBarItem.image==replacement && store.tabBarItem.selectedImage==selected);
+}
+static void verifyBindings(void){
+    CHECK(NSThread.isMainThread);
+    CHECK(fnCommit(nil,nil,YES));
+    UIView *item=[UIView new],*top=[UIView new],*originallyHidden=[UIView new];
+    originallyHidden.hidden=YES;
+    CHECK(FNBindHiddenItem(item,@"hide.profileSearch"));
+    CHECK(FNBindHiddenItem(originallyHidden,@"hide.profileSearch"));
+    CHECK(FNBindTopItem(top,1));
+    CHECK(!FNBindTopItem(top,-1) && !FNBindTopItem(top,FNChoiceCount));
+    CHECK(!FNBindHiddenItem(item,@"opt.read") && !FNBindHiddenItem(item,@"hide.unknown"));
+    CHECK(!FNBindHiddenItem(nil,@"hide.profileSearch"));
+    CHECK(fnCommit(nil,@{@"hide.profileSearch":@YES,FNTop:@2,@"enabled":@YES,@"material":@37},NO));
+    CHECK(item.hidden && top.hidden && originallyHidden.hidden);
+    CHECK(FNReadSettings().enabled && FNReadSettings().material==37);
+    CHECK(fnCommit(nil,@{@"master":@NO},NO));
+    CHECK(!item.hidden && !top.hidden && originallyHidden.hidden);
+    CHECK(!FNReadSettings().enabled && FNReadSettings().material==37);
+    CHECK(fnCommit(nil,@{@"master":@YES},NO));
+    CHECK(item.hidden && top.hidden && FNReadSettings().enabled);
+    FNUnbindItem(item); FNUnbindItem(top); FNUnbindItem(originallyHidden);
+    CHECK(!item.hidden && !top.hidden && originallyHidden.hidden);
+    CHECK(fnCommit(nil,nil,YES));
+    __weak UIView *weakItem;
+    @autoreleasepool {UIView *temporary=[UIView new];weakItem=temporary;CHECK(FNBindTopItem(temporary,0));}
+    CHECK(!weakItem);
+
+    UITabBarController *tabs=[UITabBarController new];
+    UIViewController *profile=[UIViewController new],*drama=[UIViewController new],*store=[UIViewController new];
+    NSArray *baseline=@[profile,drama,store];
+    tabs.viewControllers=baseline;
+    CHECK(!FNBindBottomTabs(tabs,@[@4,@4,@0]));
+    CHECK(!FNBindBottomTabs(tabs,@[@YES,@1,@0]));
+    CHECK(FNBindBottomTabs(tabs,@[@4,@1,@0]));
+    CHECK(!FNApplyLaunchChoice(tabs));
+    tabs.selectedViewController=drama;
+    CHECK(fnCommit(nil,@{FNBottom:@2,FNStart:@1},NO));
+    CHECK(fnSameTabList(tabs.viewControllers,@[profile,store]));
+    CHECK(tabs.selectedViewController==profile); // Hidden active item falls back.
+    CHECK(FNApplyLaunchChoice(tabs) && tabs.selectedViewController==store);
+    CHECK(fnCommit(nil,@{FNStart:@5},NO));
+    CHECK(tabs.selectedViewController==store); // A preference edit is not a launch.
+    CHECK(FNApplyLaunchChoice(tabs) && tabs.selectedViewController==profile);
+    CHECK(!fnCommit(nil,@{FNBottom:@18},NO)); // Launch page stays visible.
+    CHECK(fnCommit(nil,@{@"master":@NO},NO));
+    CHECK(fnSameTabList(tabs.viewControllers,baseline));
+    CHECK(!FNApplyLaunchChoice(tabs));
+    CHECK(fnCommit(nil,@{@"master":@YES},NO));
+    CHECK(fnSameTabList(tabs.viewControllers,@[profile,store]));
+    FNUnbindBottomTabs(tabs);
+    CHECK(fnSameTabList(tabs.viewControllers,baseline));
+    CHECK(FNBindBottomTabs(tabs,@[@4,@1,@0]));
+    UIViewController *replacement=[UIViewController new];
+    tabs.viewControllers=@[replacement];
+    CHECK(fnCommit(nil,@{FNBottom:@0},NO));
+    CHECK(fnSameTabList(tabs.viewControllers,@[replacement]));
+    CHECK(!FNApplyLaunchChoice(tabs));
+    FNUnbindBottomTabs(tabs);
+    CHECK(fnSameTabList(tabs.viewControllers,@[replacement]));
+}
+static UIControl *findControl(UIView *root,NSString *identifier){
+    if([root isKindOfClass:UIControl.class] && [root.accessibilityIdentifier isEqual:identifier])return (UIControl *)root;
+    for(UIView *child in root.subviews){
+        UIControl *control=findControl(child,identifier);
+        if(control)return control;
+    }
+    return nil;
+}
+// Replay the same UIKit actions without relying on the simulator's language.
+static void replayAction(UIAction *action){
+    CHECK([action isKindOfClass:UIAction.class]);
+    UIButton *driver=[UIButton buttonWithType:UIButtonTypeSystem];
+    [driver addAction:action forControlEvents:UIControlEventTouchUpInside];
+    [driver sendActionsForControlEvents:UIControlEventTouchUpInside];
+}
+static void verifyEntryFlow(UIViewController *presenter,UIStackView *list,UITabBarController *tabs){
+    UINavigationController *nav=[[UINavigationController alloc] initWithRootViewController:presenter];
+    UIControl *entry=findControl(list,@"fn.entry");CHECK(entry);
+    [entry sendActionsForControlEvents:UIControlEventTouchUpInside];
+    UIViewController *settings=nav.topViewController;
+    CHECK([settings.title isEqual:@"番茄净化"] && !findDockMenu(settings.view));
+    UISwitch *glass=(UISwitch *)findControl(settings.view,@"fn.switch.enabled");
+    CHECK(glass && !glass.isOn);glass.on=YES;
+    [glass sendActionsForControlEvents:UIControlEventValueChanged];
+    UIControl *link=findControl(settings.view,@"fn.parameters");CHECK(link);
+    [link sendActionsForControlEvents:UIControlEventTouchUpInside];
+    UIViewController *params=nav.topViewController;
+    UIButton *menu=findDockMenu(params.view);CHECK(menu && menu.menu.children.count==3);
+    replayAction((UIAction *)menu.menu.children[0]);
+    CHECK([menu.accessibilityValue isEqual:@"图标"] && previewPartCount(params.view,NO)==0);
+    CHECK(FNReadGlassMode()==FNGlassTextAndIcon);
+    [nav popViewControllerAnimated:NO];
+    [link sendActionsForControlEvents:UIControlEventTouchUpInside];
+    params=nav.topViewController;menu=findDockMenu(params.view);
+    CHECK([menu.accessibilityValue isEqual:@"图文"]);
+    replayAction((UIAction *)menu.menu.children[1]);
+    CHECK(previewPartCount(params.view,YES)==0 && previewPartCount(params.view,NO)==3);
+    replayAction(params.navigationItem.rightBarButtonItem.primaryAction);
+    CHECK(nav.topViewController==settings && FNReadGlassMode()==FNGlassTextOnly);
+    for(UIViewController *page in tabs.viewControllers)CHECK(page.tabBarItem.title.length && !page.tabBarItem.image);
+    [link sendActionsForControlEvents:UIControlEventTouchUpInside];
+    params=nav.topViewController;menu=findDockMenu(params.view);
+    CHECK([menu.accessibilityValue isEqual:@"文字"]);
+    replayAction((UIAction *)menu.menu.children[0]);
+    replayAction(params.navigationItem.rightBarButtonItem.primaryAction);
+    for(UIViewController *page in tabs.viewControllers)CHECK(!page.tabBarItem.title.length && page.tabBarItem.image && page.tabBarItem.selectedImage);
+    glass.on=NO;[glass sendActionsForControlEvents:UIControlEventValueChanged];
+    CHECK(!FNReadSettings().enabled && FNReadGlassMode()==FNGlassIconOnly);
+    for(UIViewController *page in tabs.viewControllers)CHECK(!page.tabBarItem.image);
+}
+static void verifyEntry(void){
+    CHECK(fnCommit(nil,nil,YES));
+    UIViewController *presenter=[UIViewController new];
+    UIStackView *list=[UIStackView new];
+    CHECK(FNConnectSettings(list,presenter,nil,nil)==FNEntryInvalid);
+    list.axis=UILayoutConstraintAxisVertical;
+    UILabel *existing=[UILabel new];[list addArrangedSubview:existing];
+    UITabBarController *tabs=[UITabBarController new];
+    tabs.viewControllers=@[[UIViewController new],[UIViewController new]];
+    CHECK(FNConnectSettings(list,presenter,tabs,@[@0,@0])==FNEntrySettingsOnly);
+    CHECK(list.arrangedSubviews.count==2 && [list.arrangedSubviews.lastObject.accessibilityIdentifier isEqual:@"fn.entry"]);
+    CHECK(FNConnectSettings(list,presenter,tabs,@[@0,@4])==FNEntryConnected);
+    CHECK(FNConnectSettings(list,presenter,tabs,@[@0,@4])==FNEntryConnected);
+    CHECK(list.arrangedSubviews.count==2 && list.arrangedSubviews.firstObject==existing);
+    [presenter.view addSubview:list];
+    verifyEntryFlow(presenter,list,tabs);
+    FNRemoveSettingsRow(list);FNRemoveSettingsRow(list);
+    CHECK(list.arrangedSubviews.count==1 && list.arrangedSubviews.firstObject==existing);
+    FNUnbindBottomTabs(tabs);
+}
+int main(void){
+    @autoreleasepool {
+        NSUserDefaults *store=NSUserDefaults.standardUserDefaults;
+        id saved=[store objectForKey:FNStorageKey];
+        @try {verifyEntry();verifyBindings();verifyGlassArtwork();NSLog(@"entry, bindings and glass artwork regression OK");}
+        @finally {
+            if(saved)[store setObject:saved forKey:FNStorageKey];
+            else [store removeObjectForKey:FNStorageKey];
+        }
+    }
+    return 0;
+}

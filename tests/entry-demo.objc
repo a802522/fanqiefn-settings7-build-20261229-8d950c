@@ -1,0 +1,78 @@
+#import <UIKit/UIKit.h>
+#import "../Original/FNSettings.h"
+#import "../Original/SettingsCatalog.h"
+
+// An isolated host. The status comes from UITabBarItem, not from preferences.
+@interface FNEntryLab : UIResponder <UIApplicationDelegate,UINavigationControllerDelegate>
+@property(nonatomic,strong) UIWindow *window;
+@property(nonatomic,strong) UITabBarController *tabs;
+@property(nonatomic,strong) UILabel *status;
+@property(nonatomic,strong) UIViewController *settings;
+@property(nonatomic) FNEntryStatus connection;
+@end
+@implementation FNEntryLab
+- (void)navigationController:(UINavigationController *)nav didShowViewController:(UIViewController *)shown animated:(BOOL)animated {
+    if(shown!=self.settings)return;
+    if(self.connection!=FNEntryConnected){self.status.text=@"仅设置可用 · 底栏未连接";return;}
+    NSUInteger icons=0,titles=0,count=self.tabs.viewControllers.count;
+    for(UIViewController *page in self.tabs.viewControllers){
+        UITabBarItem *item=page.tabBarItem;
+        if(item.image && item.selectedImage)icons++;
+        if(item.title.length)titles++;
+    }
+    self.status.text=[NSString stringWithFormat:@"底栏 %lu 项 · 图标 %lu · 文字 %lu",(unsigned long)count,(unsigned long)icons,(unsigned long)titles];
+}
+- (void)closeSettings {
+    [self.tabs dismissViewControllerAnimated:YES completion:nil];
+}
+- (void)openSettings {
+    if(self.tabs.presentedViewController)return;
+    UINavigationController *nav=self.settings.navigationController;
+    if(!nav)nav=[[UINavigationController alloc] initWithRootViewController:self.settings];
+    [self navigationController:nav didShowViewController:self.settings animated:NO];
+    nav.modalPresentationStyle=UIModalPresentationFullScreen;
+    nav.delegate=self;
+    [self.tabs presentViewController:nav animated:YES completion:nil];
+}
+- (BOOL)application:(UIApplication *)app didFinishLaunchingWithOptions:(NSDictionary *)options {
+    self.tabs=[UITabBarController new];self.tabs.title=@"底栏验收";
+    NSMutableArray *pages=[NSMutableArray array];
+    for(NSString *title in fnBottomLabels()){
+        UIViewController *page=[UIViewController new];
+        page.tabBarItem=[[UITabBarItem alloc] initWithTitle:title image:nil tag:pages.count];
+        page.view.backgroundColor=UIColor.systemGroupedBackgroundColor;
+        UILabel *name=[UILabel new];name.text=title;name.font=[UIFont preferredFontForTextStyle:UIFontTextStyleTitle1];
+        name.translatesAutoresizingMaskIntoConstraints=NO;[page.view addSubview:name];
+        [name.centerXAnchor constraintEqualToAnchor:page.view.centerXAnchor].active=YES;
+        [name.centerYAnchor constraintEqualToAnchor:page.view.centerYAnchor].active=YES;
+        UIButton *open=[UIButton buttonWithType:UIButtonTypeSystem];
+        [open setTitle:@"设置" forState:UIControlStateNormal];open.accessibilityIdentifier=@"lab.settings";
+        [open addTarget:self action:@selector(openSettings) forControlEvents:UIControlEventTouchUpInside];
+        open.translatesAutoresizingMaskIntoConstraints=NO;[page.view addSubview:open];
+        [open.centerXAnchor constraintEqualToAnchor:page.view.centerXAnchor].active=YES;
+        [open.topAnchor constraintEqualToAnchor:name.bottomAnchor constant:12].active=YES;
+        [open.heightAnchor constraintGreaterThanOrEqualToConstant:44].active=YES;
+        [pages addObject:page];
+    }
+    self.tabs.viewControllers=pages;
+    self.settings=[UIViewController new];self.settings.title=@"设置";
+    self.settings.navigationItem.leftBarButtonItem=[[UIBarButtonItem alloc] initWithTitle:@"关闭" style:UIBarButtonItemStylePlain target:self action:@selector(closeSettings)];
+    UIView *root=self.settings.view;root.backgroundColor=UIColor.systemGroupedBackgroundColor;
+    UIStackView *list=[UIStackView new];list.axis=UILayoutConstraintAxisVertical;list.spacing=16;
+    list.translatesAutoresizingMaskIntoConstraints=NO;[root addSubview:list];
+    UILayoutGuide *safe=root.safeAreaLayoutGuide;
+    [NSLayoutConstraint activateConstraints:@[[list.topAnchor constraintEqualToAnchor:safe.topAnchor constant:20],
+        [list.leadingAnchor constraintEqualToAnchor:safe.leadingAnchor constant:16],
+        [list.trailingAnchor constraintEqualToAnchor:safe.trailingAnchor constant:-16]]];
+    BOOL unbound=[NSProcessInfo.processInfo.arguments containsObject:@"-SettingsOnly"];
+    self.connection=FNConnectSettings(list,self.settings,unbound?nil:self.tabs,@[@0,@1,@2,@3,@4]);
+    self.status=[UILabel new];self.status.numberOfLines=0;self.status.textColor=UIColor.secondaryLabelColor;
+    self.status.accessibilityIdentifier=@"lab.status";[list addArrangedSubview:self.status];
+    if(self.connection==FNEntryConnected)FNApplyLaunchChoice(self.tabs);
+    self.window=[[UIWindow alloc] initWithFrame:UIScreen.mainScreen.bounds];self.window.rootViewController=self.tabs;
+    [self.window makeKeyAndVisible];return YES;
+}
+@end
+int main(int argc,char **argv){
+    @autoreleasepool {return UIApplicationMain(argc,argv,nil,NSStringFromClass(FNEntryLab.class));}
+}
