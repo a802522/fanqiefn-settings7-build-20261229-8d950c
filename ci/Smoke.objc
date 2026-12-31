@@ -19,6 +19,67 @@ static void replay(UIAction *action){
     [sender addAction:action forControlEvents:UIControlEventTouchUpInside];
     [sender sendActionsForControlEvents:UIControlEventTouchUpInside];
 }
+// Yield to UIKit between actions. Disabling animation does not guarantee that
+// a navigation transition is complete in the current run-loop turn.
+static void waitForPage(UINavigationController *nav,UIViewController *target,
+                        NSString *stage,FNGlassMode expected,NSUInteger tries,void (^next)(void)){
+    dispatch_after(dispatch_time(DISPATCH_TIME_NOW,50*NSEC_PER_MSEC),dispatch_get_main_queue(),^{
+        UIViewController *top=nav.topViewController;
+        UIAlertController *alert=(UIAlertController *)(top.presentedViewController ?: nav.presentedViewController);
+        if([alert isKindOfClass:UIAlertController.class]){
+            finishLab([NSString stringWithFormat:@"FAIL %@ alert: %@ / %@",stage,alert.title,alert.message]);return;
+        }
+        BOOL ready=(target?top==target:[top.title isEqual:@"液态玻璃参数调节"]) &&
+                   top.viewIfLoaded.window && nav.visibleViewController==top &&
+                   !nav.transitionCoordinator && !top.transitionCoordinator;
+        if(ready){next();return;}
+        if(tries>1){waitForPage(nav,target,stage,expected,tries-1,next);return;}
+        finishLab([NSString stringWithFormat:@"FAIL NAV %@ top=%@ visible=%@ depth=%lu transitioning=%d expectedMode=%d savedMode=%d",
+            stage,top.title,nav.visibleViewController.title,(unsigned long)nav.viewControllers.count,
+            (nav.transitionCoordinator!=nil || top.transitionCoordinator!=nil),(int)expected,(int)FNReadGlassMode()]);
+    });
+}
+static void checkStep(UINavigationController *nav,UITabBarController *tabs,UIViewController *settings,NSUInteger i){
+    NSArray *names=@[@"图标",@"文字",@"图文"];
+    const FNGlassMode modes[]={FNGlassIconOnly,FNGlassTextOnly,FNGlassTextAndIcon};
+    if(i==names.count){
+        UISwitch *glass=(UISwitch *)control(settings.view,@"fn.switch.enabled");
+        REQUIRE([glass isKindOfClass:UISwitch.class]);
+        glass.on=NO;[glass sendActionsForControlEvents:UIControlEventValueChanged];
+        REQUIRE(!FNReadSettings().enabled && tabs.viewControllers.count==5);
+        for(UIViewController *vc in tabs.viewControllers)REQUIRE(vc.tabBarItem.title.length && !vc.tabBarItem.image);
+        finishLab(@"PASS D1 entry menu 3-modes restore");return;
+    }
+    NSString *name=names[i];FNGlassMode expected=modes[i];
+    UIControl *link=control(settings.view,@"fn.parameters");REQUIRE(link);
+    [link sendActionsForControlEvents:UIControlEventTouchUpInside];
+    waitForPage(nav,nil,[@"OPEN " stringByAppendingString:name],expected,80,^{
+        UIViewController *page=nav.topViewController;
+        UIButton *menu=(UIButton *)control(page.view,@"glass.displayMode");
+        REQUIRE(menu && menu.showsMenuAsPrimaryAction && menu.menu.children.count==3);
+        if(i>0)REQUIRE([menu.accessibilityValue isEqual:names[i-1]]);
+        UIAction *option=(UIAction *)menu.menu.children[i];
+        REQUIRE([option.title isEqual:name]);
+        FNGlassMode before=FNReadGlassMode();replay(option);
+        REQUIRE([menu.accessibilityValue isEqual:name] && FNReadGlassMode()==before);
+        REQUIRE(page.navigationItem.rightBarButtonItem.primaryAction);
+        replay(page.navigationItem.rightBarButtonItem.primaryAction);
+        waitForPage(nav,settings,[@"RETURN " stringByAppendingString:name],expected,80,^{
+            FNGlassMode saved=FNReadGlassMode();
+            if(saved!=expected){
+                finishLab([NSString stringWithFormat:@"FAIL SAVE %@ before=%d expected=%d saved=%d",name,(int)before,(int)expected,(int)saved]);return;
+            }
+            REQUIRE(tabs.viewControllers.count==5);
+            for(UIViewController *vc in tabs.viewControllers){
+                UITabBarItem *item=vc.tabBarItem;
+                REQUIRE((item.image!=nil)==fnGlassShowsIcon(expected));
+                REQUIRE((item.selectedImage!=nil)==fnGlassShowsIcon(expected));
+                REQUIRE((item.title.length>0)==fnGlassShowsText(expected));
+            }
+            checkStep(nav,tabs,settings,i+1);
+        });
+    });
+}
 static void checkMenu(UINavigationController *nav,UITabBarController *tabs){
     REQUIRE([nav isKindOfClass:UINavigationController.class]);
     UIViewController *settings=nav.topViewController;
@@ -29,33 +90,7 @@ static void checkMenu(UINavigationController *nav,UITabBarController *tabs){
     REQUIRE([glass isKindOfClass:UISwitch.class]);
     glass.on=YES;[glass sendActionsForControlEvents:UIControlEventValueChanged];
     REQUIRE(FNReadSettings().enabled);
-    UIControl *link=control(settings.view,@"fn.parameters");REQUIRE(link);
-    NSArray *names=@[@"图标",@"文字",@"图文"];
-    FNGlassMode modes[]={FNGlassIconOnly,FNGlassTextOnly,FNGlassTextAndIcon};
-    for(NSUInteger i=0;i<3;i++){
-        [link sendActionsForControlEvents:UIControlEventTouchUpInside];
-        UIViewController *page=nav.topViewController;
-        REQUIRE([page.title isEqual:@"液态玻璃参数调节"]);
-        UIButton *menu=(UIButton *)control(page.view,@"glass.displayMode");
-        REQUIRE(menu && menu.showsMenuAsPrimaryAction && menu.menu.children.count==3);
-        UIAction *option=(UIAction *)menu.menu.children[i];
-        REQUIRE([option.title isEqual:names[i]]);
-        FNGlassMode before=FNReadGlassMode();replay(option);
-        REQUIRE([menu.accessibilityValue isEqual:names[i]] && FNReadGlassMode()==before);
-        REQUIRE(page.navigationItem.rightBarButtonItem.primaryAction);
-        replay(page.navigationItem.rightBarButtonItem.primaryAction);
-        REQUIRE(nav.topViewController==settings && FNReadGlassMode()==modes[i]);
-        REQUIRE(tabs.viewControllers.count==5);
-        for(UIViewController *vc in tabs.viewControllers){
-            UITabBarItem *item=vc.tabBarItem;
-            REQUIRE((item.image!=nil)==fnGlassShowsIcon(modes[i]));
-            REQUIRE((item.selectedImage!=nil)==fnGlassShowsIcon(modes[i]));
-            REQUIRE((item.title.length>0)==fnGlassShowsText(modes[i]));
-        }
-    }
-    glass.on=NO;[glass sendActionsForControlEvents:UIControlEventValueChanged];
-    for(UIViewController *vc in tabs.viewControllers)REQUIRE(vc.tabBarItem.title.length && !vc.tabBarItem.image);
-    finishLab(@"PASS D1 entry menu 3-modes restore");
+    checkStep(nav,tabs,settings,0);
 }
 @interface D1App : UIResponder <UIApplicationDelegate>
 @property(nonatomic,strong) UIWindow *window;
