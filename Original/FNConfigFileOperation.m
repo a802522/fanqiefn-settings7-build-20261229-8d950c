@@ -19,6 +19,33 @@ NSString *const FNNavigationSettingsDidChange=@"fanqiefn.replica.navigation.chan
 FNNavigationSettings FNReadNavigationSettings(void){return fnNavigation(fnCurrent());}
 #import "BottomTabBinding.h"
 #import "ItemBinding.h"
+static NSMapTable *fnPreferenceHandlers(void){
+    static NSMapTable *table;static dispatch_once_t once;
+    dispatch_once(&once,^{table=[NSMapTable strongToWeakObjectsMapTable];});
+    return table;
+}
+static void fnSendPreference(NSMutableDictionary *token,NSDictionary *settings){
+    NSString *key=token[@"key"];
+    BOOL enabled=[settings[@"master"] boolValue] && [settings[key] boolValue];
+    if([token[@"last"] isEqual:@(enabled)])return;
+    token[@"last"]=@(enabled);
+    void (^apply)(BOOL)=token[@"apply"];apply(enabled);
+}
+id FNRegisterPreference(NSString *key,void (^apply)(BOOL)){
+    if(!NSThread.isMainThread || !key || !apply)return nil;
+    NSArray *allowed=@[@"opt.chapterTitle",@"opt.autoplay",@"opt.review",@"opt.badge",@"extra.doubleTap"];
+    if(![allowed containsObject:key] || [fnPreferenceHandlers() objectForKey:key])return nil;
+    NSMutableDictionary *token=[@{@"key":[key copy],@"apply":[apply copy]} mutableCopy];
+    [fnPreferenceHandlers() setObject:token forKey:[key copy]];
+    fnSendPreference(token,fnCurrent());return token;
+}
+void FNRemovePreference(id token){
+    if(!NSThread.isMainThread || ![token isKindOfClass:NSMutableDictionary.class])return;
+    NSString *key=token[@"key"];
+    if(!key || [fnPreferenceHandlers() objectForKey:key]!=token)return;
+    [fnPreferenceHandlers() removeObjectForKey:key];
+    fnSendPreference(token,@{});
+}
 static void fnApplyConfig(UIViewController *page,NSDictionary *before,NSDictionary *next){
     FNValues old=fnGlass(before),v=fnGlass(next);
     [NSUserDefaults.standardUserDefaults setObject:next forKey:FNStorageKey];
@@ -27,9 +54,12 @@ static void fnApplyConfig(UIViewController *page,NSDictionary *before,NSDictiona
     BOOL newGlass=v.enabled && [next[@"master"] boolValue];
     FNNavigationSettings previousNav=fnNavigation(before),newNav=fnNavigation(next);
     FNGlassMode mode=fnGlassMode(next);
-    if(previousNav.bottomHidden!=newNav.bottomHidden || previousGlass!=newGlass || (newGlass && fnGlassMode(before)!=mode))
+    if(fnHideBadges(before)!=fnHideBadges(next) || previousNav.bottomHidden!=newNav.bottomHidden || previousGlass!=newGlass || (newGlass && (fnGlassMode(before)!=mode || old.material!=v.material || old.selection!=v.selection)))
         fnRefreshBottomTabs((unsigned)newNav.bottomHidden,newGlass,mode);
     for(UIView *item in fnItems().allObjects)fnApplyItem(item,next);
+    for(NSMutableDictionary *token in fnPreferenceHandlers().objectEnumerator.allObjects){
+        if([fnPreferenceHandlers() objectForKey:token[@"key"]]==token)fnSendPreference(token,next);
+    }
     fnRefreshPage(page);
     NSNotificationCenter *center=NSNotificationCenter.defaultCenter;
     if(masterChanged || old.enabled!=v.enabled || old.material!=v.material)

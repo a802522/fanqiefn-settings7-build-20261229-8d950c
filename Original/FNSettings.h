@@ -39,4 +39,8 @@ typedef NS_ENUM(NSInteger,FNEntryStatus){
 FNEntryStatus FNConnectSettings(UIStackView *list,UIViewController *presenter,
                                 UITabBarController *tabs,NSArray<NSNumber *> *slots);
 void FNRemoveSettingsRow(UIStackView *list);
+// One host-owned behavior per key; keep the returned token alive while in use.
+// The handler receives effective changes on the main thread. Do not capture the token.
+id FNRegisterPreference(NSString *key,void (^apply)(BOOL enabled));
+void FNRemovePreference(id token);
 #pragma GCC visibility pop

@@ -7,6 +7,14 @@ static NSHashTable<UIView *> *fnItems(void){
     dispatch_once(&once,^{items=[NSHashTable weakObjectsHashTable];});
     return items;
 }
+static BOOL fnHasBoundItem(NSString *key,NSInteger slot){
+    for(UIView *view in fnItems().allObjects){
+        NSDictionary *info=objc_getAssociatedObject(view,&fnItemKey);
+        if(!info)continue;
+        if(key ? [info[@"key"] isEqual:key] : (![info[@"key"] length] && [info[@"slot"] integerValue]==slot))return YES;
+    }
+    return NO;
+}
 static void fnApplyItem(UIView *view,NSDictionary *state){
     NSDictionary *info=objc_getAssociatedObject(view,&fnItemKey);
     if(!info)return;

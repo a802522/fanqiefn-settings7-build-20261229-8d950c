@@ -1,4 +1,4 @@
-name: D1 iPhone dylib
+name: D4 iPhone dylib
 on:
   workflow_dispatch:
   push:
@@ -26,7 +26,7 @@ jobs:
       - name: Publish only after simulator success
         uses: actions/upload-artifact@v4
         with:
-          name: fanqiefn-D1-iphone-${{ github.run_number }}
+          name: fanqiefn-D4-iphone-${{ github.run_number }}
           path: |
             dist/fanqiefn.dylib
             dist/build.txt

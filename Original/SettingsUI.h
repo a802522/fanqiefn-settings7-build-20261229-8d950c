@@ -132,13 +132,15 @@ static UIViewController *fnParameters(UIViewController *main){
     page.navigationItem.rightBarButtonItem.accessibilityIdentifier=@"fn.save";
     return page;
 }
-static char startSummaryKey,startButtonKey;
+static char startSummaryKey,startButtonKey,readbackKey;
 static NSString *fnStartSummary(NSDictionary *state){
     return fnLaunchLabel([state[FNStart] unsignedIntegerValue]);
 }
 static void fnRefreshPage(UIViewController *page){
     if(!page)return;
     NSDictionary *state=fnCurrent();
+    void (^readback)(void)=objc_getAssociatedObject(page,&readbackKey);
+    if(readback)readback();
     UILabel *summary=objc_getAssociatedObject(page,&startSummaryKey);
     UIButton *startButton=objc_getAssociatedObject(page,&startButtonKey);
     summary.text=fnStartSummary(state);
@@ -219,6 +221,9 @@ static UIStackView *fnLink(UIStackView *card,NSString *title,NSString *detail,vo
     [line addArrangedSubview:arrow];
     UIButton *hit=[UIButton buttonWithType:UIButtonTypeCustom];
     hit.accessibilityLabel=title;hit.accessibilityValue=detail;
+    if([title isEqual:@"默认启动页"])hit.accessibilityIdentifier=@"fn.start";
+    if([title isEqual:@"书城顶部导航隐藏"])hit.accessibilityIdentifier=@"fn.top";
+    if([title isEqual:@"底部导航隐藏"])hit.accessibilityIdentifier=@"fn.bottom";
     if([title isEqual:@"液态玻璃参数调节"])hit.accessibilityIdentifier=@"fn.parameters";
     hit.translatesAutoresizingMaskIntoConstraints=NO;
     [line addSubview:hit];
@@ -318,9 +323,13 @@ static UIViewController *fnNavigationPage(UIViewController *main,NSString *title
     }else{
         NSArray *labels=[key isEqual:FNTop]?fnTopLabels():fnBottomLabels();
         for(NSUInteger i=0;i<labels.count;i++){
+#if FN_DEVICE_LAB
+            if([key isEqual:FNTop] && !fnHasBoundItem(nil,i))continue;
+#endif
             int bit=1<<i;
             UIStackView *line=fnLine(card,labels[i]);
             UISwitch *control=[UISwitch new];
+            control.accessibilityIdentifier=[NSString stringWithFormat:@"%@.%lu",key,(unsigned long)i];
             control.accessibilityLabel=[@"隐藏" stringByAppendingString:labels[i]];
             control.onTintColor=[UIColor colorWithRed:1 green:0.4 blue:0.13 alpha:1];
             control.on=([current[key] intValue]&bit)!=0;
@@ -365,7 +374,7 @@ static void fnGroup(UIViewController *page,UIStackView *stack,NSArray *section){
         card.arrangedSubviews.lastObject.hidden=YES;
     }
 }
-UIViewController *FNMakeSettings(void){
+static UIViewController *fnMakeSettingsForOwner(id owner,BOOL navigationAvailable){
     UIViewController *page=[UIViewController new];
     __weak UIViewController *weakPage=page;
     objc_setAssociatedObject(page,&controlsKey,[NSMutableDictionary dictionary],OBJC_ASSOCIATION_RETAIN_NONATOMIC);
@@ -373,8 +382,44 @@ UIViewController *FNMakeSettings(void){
     stack.spacing=16;
     fnHeading(stack,@"通用设置");
     fnToggle(page,fnCard(stack),@"插件总开关",@"master");
+#if FN_DEVICE_LAB
+    UILabel *actual=fnLabel(@"",UIFontTextStyleFootnote);
+    actual.accessibilityIdentifier=@"fn.readback";
+    [stack addArrangedSubview:actual];
+    __weak id weakOwner=owner;
+    void (^refreshStatus)(void)=^{actual.text=fnBarReadback(weakOwner);};
+    if(owner)objc_setAssociatedObject(page,&readbackKey,refreshStatus,OBJC_ASSOCIATION_COPY_NONATOMIC);
+    else actual.text=@"未核对底栏，当前仅可预览或保存偏好";
+    UIStackView *navigation=fnCard(stack);
+    if(owner)fnToggle(page,navigation,@"隐藏底栏角标",@"opt.badge");
+    if(navigationAvailable){
+    fnLink(navigation,@"底部导航隐藏",nil,^(UIImageView *arrow){fnShow(weakPage,fnNavigationPage(weakPage,@"底部导航隐藏",FNBottom));});
+    UIStackView *start=fnLink(navigation,@"默认启动页",fnStartSummary(fnCurrent()),^(UIImageView *arrow){
+        fnShow(weakPage,fnNavigationPage(weakPage,@"默认启动页",FNStart));
+    });
+    objc_setAssociatedObject(page,&startSummaryKey,start.arrangedSubviews[1],OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+    objc_setAssociatedObject(page,&startButtonKey,start.subviews.lastObject,OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+    }
+    NSUInteger topCount=0;
+    for(NSInteger i=0;i<FNChoiceCount;i++)if(fnHasBoundItem(nil,i))topCount++;
+    if(topCount)fnLink(navigation,@"书城顶部导航隐藏",nil,^(UIImageView *arrow){
+        fnShow(weakPage,fnNavigationPage(weakPage,@"书城顶部导航隐藏",FNTop));
+    });
+    NSMutableArray *available=[NSMutableArray array];
+    NSArray *hiddenSection=fnSections().firstObject;
+    for(NSArray *row in hiddenSection[1])if([row[0] length] && fnHasBoundItem(row[0],-1))[available addObject:row];
+    if(available.count)fnGroup(page,stack,@[@"已绑定的隐藏项",available]);
+    NSMutableArray *behaviors=[NSMutableArray array];
+    for(NSArray *section in fnSections())for(NSArray *row in section[1]){
+        if(owner && [row[0] isEqual:@"opt.badge"])continue;
+        if([row[0] length] && [fnPreferenceHandlers() objectForKey:row[0]])[behaviors addObject:row];
+    }
+    if(behaviors.count)fnGroup(page,stack,@[@"已注册的交互选项",behaviors]);
+    UILabel *note=fnLabel([NSString stringWithFormat:@"已注册控件：顶部 %lu/5，隐藏项 %lu/21。未注册的项目不显示。默认启动页在下次冷启动匹配底栏后应用。未连接时底栏设置仅保存。",(unsigned long)topCount,(unsigned long)available.count],UIFontTextStyleFootnote);
+#else
     for(NSArray *section in fnSections())fnGroup(page,stack,section);
     UILabel *note=fnLabel(@"优化与增强类中的开关仅记录本地偏好，未接入番茄小说。会员显示相关开关不会改变账号权益或内容访问权限。",UIFontTextStyleFootnote);
+#endif
     UIStackView *footer=[[UIStackView alloc] initWithArrangedSubviews:@[note]];
     footer.layoutMarginsRelativeArrangement=YES;
     footer.layoutMargins=UIEdgeInsetsMake(0,20,8,20);
@@ -399,6 +444,7 @@ UIViewController *FNMakeSettings(void){
     fnRefreshPage(page);
     return page;
 }
+UIViewController *FNMakeSettings(void){return fnMakeSettingsForOwner(nil,YES);}
 UIButton *FNSettingsEntry(UIViewController *host){
     __weak UIViewController *weakHost=host;
     UIButton *button=fnButton(@"番茄净化",@"gearshape",^{fnShow(weakHost,FNMakeSettings());});

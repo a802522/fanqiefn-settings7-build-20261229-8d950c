@@ -2,40 +2,79 @@
 // Opt-in build for a UIKit application that links this library for testing.
 // Public UIKit only. No private class names or method replacement.
 #if FN_DEVICE_LAB
-static char fnLabButtonKey;
-static UITabBarController *fnStandardTabs(UIViewController *vc){
-    for(int depth=0;vc && depth<12;depth++){
-        if([vc isKindOfClass:UITabBarController.class])return (UITabBarController *)vc;
-        if([vc isKindOfClass:UINavigationController.class])vc=((UINavigationController *)vc).visibleViewController;
-        else if([vc isKindOfClass:UISplitViewController.class])vc=((UISplitViewController *)vc).viewControllers.lastObject;
-        else break;
+static char fnLabButtonKey,fnLaunchHandledKey;
+static NSTimeInterval fnLaunchDeadline;
+// Never change selection on a settings edit, re-opening the menu or resuming.
+static void fnTryInitialChoice(UIWindow *window){
+    if(objc_getAssociatedObject(window,&fnLaunchHandledKey) || NSProcessInfo.processInfo.systemUptime>fnLaunchDeadline)return;
+    if(!FNReadNavigationSettings().start){
+        objc_setAssociatedObject(window,&fnLaunchHandledKey,@YES,OBJC_ASSOCIATION_RETAIN_NONATOMIC);return;
     }
-    return nil;
+    for(UITabBarController *tabs in fnBoundBottomHosts().allObjects){
+        if(tabs.viewIfLoaded.window!=window)continue;
+        objc_setAssociatedObject(window,&fnLaunchHandledKey,@YES,OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+        FNApplyLaunchChoice(tabs);return;
+    }
 }
-static BOOL fnLabBind(UIWindow *window){
-    UITabBarController *tabs=fnStandardTabs(window.rootViewController);
-    if(!tabs || !tabs.isViewLoaded || tabs.view.window!=window)return NO;
-    NSDictionary *existing=objc_getAssociatedObject(tabs,&bottomBindingKey);
-    if(existing && fnSameTabList(tabs.viewControllers,existing[@"last"]))return YES;
+static void fnCollectTabs(UIViewController *vc,UIWindow *window,NSMutableArray *found,int depth){
+    if(!vc || depth>16 || vc.viewIfLoaded.window!=window || vc.view.hidden || vc.view.alpha<0.01)return;
+    if([vc isKindOfClass:UITabBarController.class]){[found addObject:vc];return;}
+    if([vc isKindOfClass:UINavigationController.class]){
+        fnCollectTabs(((UINavigationController *)vc).topViewController,window,found,depth+1);return;
+    }
+    for(UIViewController *child in vc.childViewControllers)fnCollectTabs(child,window,found,depth+1);
+}
+static NSString *fnLabBind(UIWindow *window){
+    NSMutableArray *found=[NSMutableArray array];
+    fnCollectTabs(window.rootViewController,window,found,0);
+    if(!found.count)return fnMatchLooseBar(window,@"D4 · A 未找到标准底栏");
+    if(found.count!=1)return @"D4 · B 多个底栏，未修改";
+    UITabBarController *tabs=found.firstObject;
+    UITabBar *bar=tabs.tabBar;
+    if(bar.hidden || bar.alpha<0.01 || bar.window!=window || CGRectIsEmpty(bar.bounds) ||
+       !CGRectIntersectsRect([bar convertRect:bar.bounds toView:window],window.bounds))return fnMatchLooseBar(window,@"D4 · C 标准底栏不可见");
+    fnReleaseLooseBar(bar);
+    NSMutableDictionary *existing=objc_getAssociatedObject(tabs,&bottomBindingKey);
+    if(existing && fnSameTabList(tabs.viewControllers,existing[@"last"])){
+        fnSyncBadges(existing,fnHideBadges(fnCurrent()));
+        return @"D4 · 标准底栏已连接";
+    }
     if(existing)FNUnbindBottomTabs(tabs);
     NSArray *labels=fnBottomLabels();
-    if(tabs.viewControllers.count!=labels.count || tabs.tabBar.hidden || tabs.tabBar.window!=window)return NO;
+    if(tabs.viewControllers.count!=labels.count || bar.items.count!=labels.count)
+        return [NSString stringWithFormat:@"D4 · D 页面%lu / 标签%lu",(unsigned long)tabs.viewControllers.count,(unsigned long)bar.items.count];
     NSMutableArray *slots=[NSMutableArray array];
     for(UIViewController *page in tabs.viewControllers){
-        NSString *title=page.tabBarItem.title;
-        if(!title.length)return NO;
-        NSUInteger slot=[labels indexOfObject:title];
-        if(slot==NSNotFound || [slots containsObject:@(slot)])return NO;
+        UITabBarItem *item=page.tabBarItem;
+        if(item!=bar.items[slots.count])return @"D4 · E 标签与页面不对应";
+        NSMutableArray *candidates=[NSMutableArray arrayWithObjects:item.title?:@"",item.accessibilityLabel?:@"",page.title?:@"",nil];
+        if([page isKindOfClass:UINavigationController.class]){
+            UIViewController *first=((UINavigationController *)page).viewControllers.firstObject;
+            if(first.title)[candidates addObject:first.title];
+        }
+        NSUInteger slot=NSNotFound;
+        for(NSString *candidate in candidates){
+            NSString *title=[candidate stringByTrimmingCharactersInSet:NSCharacterSet.whitespaceAndNewlineCharacterSet];
+            NSUInteger match=[labels indexOfObject:title];
+            if(match==NSNotFound)continue;
+            if(slot!=NSNotFound && slot!=match)return @"D4 · F 标题冲突";
+            slot=match;
+        }
+        if(slot==NSNotFound || [slots containsObject:@(slot)])return [NSString stringWithFormat:@"D4 · G 第%lu项标题缺失或重复",(unsigned long)slots.count+1];
         [slots addObject:@(slot)];
     }
-    return FNBindBottomTabs(tabs,slots);
+    return FNBindBottomTabs(tabs,slots)?@"D4 · 标准底栏已连接":@"D4 · H 绑定失败";
 }
 static void fnLabPresent(UIWindow *window){
     UIViewController *root=window.rootViewController;
     if(!root || root.presentedViewController || root.isBeingDismissed || !root.viewIfLoaded.window)return;
-    BOOL ready=fnLabBind(window);
-    UIViewController *settings=FNMakeSettings();
-    settings.navigationItem.prompt=ready?@"D1 · 标准底栏已连接":@"D1 · 底栏未连接，仅预览";
+    objc_setAssociatedObject(window,&fnLaunchHandledKey,@YES,OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+    NSString *status=fnLabBind(window);
+    BOOL full=[status isEqual:@"D4 · 标准底栏已连接"];
+    BOOL standalone=[status hasPrefix:@"D4 · S "];
+    id owner=full || standalone?fnCaptureBarOwner(window,standalone):nil;
+    UIViewController *settings=fnMakeSettingsForOwner(owner,full);
+    settings.navigationItem.prompt=status;
     __weak UIViewController *weakSettings=settings;
     UIButton *entry=objc_getAssociatedObject(window,&fnLabButtonKey);
     __weak UIWindow *weakWindow=window;
@@ -69,7 +108,12 @@ static void fnLabAttach(UIWindow *window){
             [button.heightAnchor constraintGreaterThanOrEqualToConstant:44]]];
     }
     if(!window.rootViewController.presentedViewController)[window bringSubviewToFront:button];
-    if(FNReadSettings().enabled)fnLabBind(window);
+    if(!window.rootViewController.presentedViewController){
+        FNNavigationSettings nav=FNReadNavigationSettings();
+        if(FNReadSettings().enabled || nav.bottomHidden || nav.start || fnHideBadges(fnCurrent())){
+            if([fnLabBind(window) isEqual:@"D4 · 标准底栏已连接"])fnTryInitialChoice(window);
+        }else fnTryInitialChoice(window);
+    }
 }
 static void fnLabRefresh(void){
     for(UIScene *scene in UIApplication.sharedApplication.connectedScenes){
@@ -85,7 +129,9 @@ static void fnLabRefresh(void){
 __attribute__((constructor)) static void fnLabStart(void){
     dispatch_async(dispatch_get_main_queue(),^{
         if([NSBundle.mainBundle.bundlePath.pathExtension isEqual:@"appex"])return;
+        fnLaunchDeadline=NSProcessInfo.processInfo.systemUptime+6;
         NSNotificationCenter *center=NSNotificationCenter.defaultCenter;
+        [center addObserverForName:UIApplicationWillResignActiveNotification object:nil queue:NSOperationQueue.mainQueue usingBlock:^(NSNotification *note){fnLaunchDeadline=0;}];
         for(NSString *name in @[UIApplicationDidBecomeActiveNotification,UISceneDidActivateNotification,UIWindowDidBecomeKeyNotification]){
             [center addObserverForName:name object:nil queue:NSOperationQueue.mainQueue usingBlock:^(NSNotification *note){
                 dispatch_async(dispatch_get_main_queue(),^{fnLabRefresh();});

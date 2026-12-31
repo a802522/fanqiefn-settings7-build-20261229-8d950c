@@ -50,10 +50,12 @@ xcrun simctl bootstatus "$sim" -b
 bundle=local.fanqiefn.d1smoke
 xcrun simctl install "$sim" "$app"
 data=$(xcrun simctl get_app_container "$sim" "$bundle" data)
-report="$data/Documents/check.txt"
+run_check() {
+local report="$data/Documents/$1" expected="$2"
+shift 2
 if [[ -f "$report" ]]; then echo 'Use a clean test simulator'; exit 1; fi
-xcrun simctl launch "$sim" "$bundle"
-python3 - "$report" <<'PY'
+xcrun simctl launch --terminate-running-process "$sim" "$bundle" "$@"
+python3 - "$report" "$expected" <<'PY'
 from pathlib import Path
 import time,sys
 p=Path(sys.argv[1])
@@ -62,6 +64,9 @@ for _ in range(60):
     time.sleep(1)
 if not p.is_file():raise SystemExit('No smoke result: inspect simulator logs')
 result=p.read_text();print(result)
-if result!='PASS D1 entry menu 3-modes restore':raise SystemExit(1)
+if result!=sys.argv[2]:raise SystemExit(1)
 with open('dist/build.txt','a') as out:print('Simulator only:',result,file=out)
 PY
+}
+run_check check.txt 'PASS D4 entry menu 3-modes restore welfare'
+run_check loose.txt 'PASS D4 standalone 3-modes restore detach' -LooseBar

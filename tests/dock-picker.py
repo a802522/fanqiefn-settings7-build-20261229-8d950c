@@ -2,7 +2,7 @@ from pathlib import Path
 root=Path(__file__).resolve().parents[1]/'Original'
 ui=(root/'SettingsUI.h').read_text()
 menu=(root/'FNDockModeMenu.h').read_text()
-main=ui.split('UIViewController *FNMakeSettings(void){',1)[1]
+main=ui.split('static UIViewController *fnMakeSettingsForOwner(',1)[1]
 params=ui.split('static UIViewController *fnParameters(',1)[1].split('static char startSummaryKey',1)[0]
 assert 'fnLink(glass,@"液态玻璃参数调节",nil' in main
 assert 'FNMakeDockModeMenu' not in main and 'Dock 栏显示方式' not in main

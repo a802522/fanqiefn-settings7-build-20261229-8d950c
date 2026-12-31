@@ -1,17 +1,28 @@
 #import <UIKit/UIKit.h>
+#import <objc/runtime.h>
+static BOOL looseScenario(void){return [NSProcessInfo.processInfo.arguments containsObject:@"-LooseBar"];}
+static UITabBar *testBar;
+static NSArray<UITabBarItem *> *initialItems;
+static char behaviorKey;
+static NSMutableArray *subscriptions;
 #import "../Original/FNSettings.h"
 #import "../Original/SettingsCatalog.h"
 
 // Links the product library; never imports implementation files or installs an entry.
 static void finishLab(NSString *message){
-    NSLog(@"D1: %@",message);
-    NSString *path=[NSHomeDirectory() stringByAppendingPathComponent:@"Documents/check.txt"];
+    NSLog(@"D4: %@",message);
+    NSString *path=[NSHomeDirectory() stringByAppendingPathComponent:(looseScenario()?@"Documents/loose.txt":@"Documents/check.txt")];
     [message writeToFile:path atomically:YES encoding:NSUTF8StringEncoding error:NULL];
 }
 #define REQUIRE(expr) do { if(!(expr)){finishLab([NSString stringWithFormat:@"FAIL %d: %s",__LINE__,#expr]);return;} } while(0)
 static UIControl *control(UIView *view,NSString *name){
     if([view isKindOfClass:UIControl.class] && [view.accessibilityIdentifier isEqual:name])return (UIControl *)view;
     for(UIView *child in view.subviews){UIControl *c=control(child,name);if(c)return c;}
+    return nil;
+}
+static UILabel *readback(UIView *view){
+    if([view isKindOfClass:UILabel.class] && [view.accessibilityIdentifier isEqual:@"fn.readback"])return (UILabel *)view;
+    for(UIView *child in view.subviews){UILabel *label=readback(child);if(label)return label;}
     return nil;
 }
 static void replay(UIAction *action){
@@ -46,9 +57,39 @@ static void checkStep(UINavigationController *nav,UITabBarController *tabs,UIVie
         UISwitch *glass=(UISwitch *)control(settings.view,@"fn.switch.enabled");
         REQUIRE([glass isKindOfClass:UISwitch.class]);
         glass.on=NO;[glass sendActionsForControlEvents:UIControlEventValueChanged];
-        REQUIRE(!FNReadSettings().enabled && tabs.viewControllers.count==5);
+        REQUIRE(!FNReadSettings().enabled);
+        if(looseScenario()){
+            REQUIRE([testBar.items isEqualToArray:initialItems] && testBar.selectedItem==initialItems[1]);
+            REQUIRE(!testBar.standardAppearance.backgroundEffect);
+            for(UITabBarItem *item in testBar.items)REQUIRE(item.title.length && !item.image && !item.selectedImage);
+            REQUIRE([readback(settings.view).text containsString:@"玻璃关闭"]);
+            // A later host replacement must not inherit a stale binding.
+            glass.on=YES;[glass sendActionsForControlEvents:UIControlEventValueChanged];
+            UITabBarItem *replacement=[[UITabBarItem alloc] initWithTitle:@"其他" image:nil tag:10];
+            testBar.items=@[replacement];
+            glass.on=NO;[glass sendActionsForControlEvents:UIControlEventValueChanged];
+            REQUIRE(testBar.items.count==1 && testBar.items.firstObject==replacement && !replacement.image);
+            REQUIRE([readback(settings.view).text containsString:@"需重新匹配"]);
+            finishLab(@"PASS D4 standalone 3-modes restore detach");return;
+        }
+        REQUIRE(tabs.viewControllers.count==5);
         for(UIViewController *vc in tabs.viewControllers)REQUIRE(vc.tabBarItem.title.length && !vc.tabBarItem.image);
-        finishLab(@"PASS D1 entry menu 3-modes restore");return;
+        REQUIRE(!tabs.tabBar.standardAppearance.backgroundEffect);
+        UIControl *bottom=control(settings.view,@"fn.bottom");REQUIRE(bottom);
+        UIViewController *welfare=tabs.viewControllers[2];
+        REQUIRE([welfare.tabBarItem.title isEqual:@"福利"]);
+        [bottom sendActionsForControlEvents:UIControlEventTouchUpInside];
+        UIViewController *page=nav.topViewController;
+        REQUIRE([page.title isEqual:@"底部导航隐藏"]);
+        waitForPage(nav,page,@"WELFARE",FNGlassTextAndIcon,80,^{
+            UISwitch *toggle=(UISwitch *)control(page.view,@"nav.bottomHidden.2");
+            REQUIRE([toggle isKindOfClass:UISwitch.class] && !toggle.isOn);
+            toggle.on=YES;[toggle sendActionsForControlEvents:UIControlEventValueChanged];
+            REQUIRE(tabs.viewControllers.count==4 && ![tabs.viewControllers containsObject:welfare]);
+            toggle.on=NO;[toggle sendActionsForControlEvents:UIControlEventValueChanged];
+            REQUIRE(tabs.viewControllers.count==5 && tabs.viewControllers[2]==welfare);
+            finishLab(@"PASS D4 entry menu 3-modes restore welfare");
+        });return;
     }
     NSString *name=names[i];FNGlassMode expected=modes[i];
     UIControl *link=control(settings.view,@"fn.parameters");REQUIRE(link);
@@ -69,9 +110,12 @@ static void checkStep(UINavigationController *nav,UITabBarController *tabs,UIVie
             if(saved!=expected){
                 finishLab([NSString stringWithFormat:@"FAIL SAVE %@ before=%d expected=%d saved=%d",name,(int)before,(int)expected,(int)saved]);return;
             }
-            REQUIRE(tabs.viewControllers.count==5);
-            for(UIViewController *vc in tabs.viewControllers){
-                UITabBarItem *item=vc.tabBarItem;
+            REQUIRE([readback(settings.view).text containsString:@"样式字段吻合"]);
+            UITabBar *bar=looseScenario()?testBar:tabs.tabBar;
+            REQUIRE(bar.items.count==5);
+            if(looseScenario())REQUIRE([bar.items isEqualToArray:initialItems] && bar.selectedItem==initialItems[1]);
+            else REQUIRE(tabs.viewControllers.count==5);
+            for(UITabBarItem *item in bar.items){
                 REQUIRE((item.image!=nil)==fnGlassShowsIcon(expected));
                 REQUIRE((item.selectedImage!=nil)==fnGlassShowsIcon(expected));
                 REQUIRE((item.title.length>0)==fnGlassShowsText(expected));
@@ -80,17 +124,85 @@ static void checkStep(UINavigationController *nav,UITabBarController *tabs,UIVie
         });
     });
 }
+static NSMutableDictionary<NSString *,UIView *> *fixtures;
 static void checkMenu(UINavigationController *nav,UITabBarController *tabs){
     REQUIRE([nav isKindOfClass:UINavigationController.class]);
     UIViewController *settings=nav.topViewController;
     REQUIRE([settings.title isEqual:@"番茄净化"]);
-    REQUIRE([settings.navigationItem.prompt isEqual:@"D1 · 标准底栏已连接"]);
+    if(looseScenario()){
+        REQUIRE([settings.navigationItem.prompt isEqual:@"D4 · S 独立底栏，仅样式"]);
+        REQUIRE(!control(settings.view,@"fn.bottom") && !control(settings.view,@"fn.start"));
+    }else REQUIRE([settings.navigationItem.prompt isEqual:@"D4 · 标准底栏已连接"]);
     REQUIRE(!control(settings.view,@"glass.displayMode"));
+    UITabBar *activeBar=looseScenario()?testBar:tabs.tabBar;
+    UITabBarItem *badged=activeBar.items.lastObject;
+    badged.badgeValue=@"7";
+    UISwitch *badge=(UISwitch *)control(settings.view,@"fn.switch.opt.badge");
+    REQUIRE([badge isKindOfClass:UISwitch.class] && !badge.isOn);
+    badge.on=YES;[badge sendActionsForControlEvents:UIControlEventValueChanged];
+    REQUIRE(!badged.badgeValue);
+    badge.on=NO;[badge sendActionsForControlEvents:UIControlEventValueChanged];
+    REQUIRE([badged.badgeValue isEqual:@"7"]);
+    badge.on=YES;[badge sendActionsForControlEvents:UIControlEventValueChanged];
+    badged.badgeValue=@"9";
+    badge.on=NO;[badge sendActionsForControlEvents:UIControlEventValueChanged];
+    REQUIRE([badged.badgeValue isEqual:@"9"]);
     UISwitch *glass=(UISwitch *)control(settings.view,@"fn.switch.enabled");
     REQUIRE([glass isKindOfClass:UISwitch.class]);
     glass.on=YES;[glass sendActionsForControlEvents:UIControlEventValueChanged];
     REQUIRE(FNReadSettings().enabled);
-    checkStep(nav,tabs,settings,0);
+    if(looseScenario()){
+        REQUIRE(testBar.standardAppearance.backgroundEffect && testBar.scrollEdgeAppearance.backgroundEffect);
+        checkStep(nav,nil,settings,0);return;
+    }
+    REQUIRE(tabs.tabBar.standardAppearance.backgroundEffect && tabs.tabBar.scrollEdgeAppearance.backgroundEffect);
+    REQUIRE(tabs.selectedIndex==3 && FNReadNavigationSettings().start==4);
+    REQUIRE(control(settings.view,@"fn.start") && fixtures.count==26);
+    NSUInteger count=0;
+    for(NSString *key in fixtures){
+        if(![key hasPrefix:@"hide."])continue;
+        UISwitch *toggle=(UISwitch *)control(settings.view,[@"fn.switch." stringByAppendingString:key]);
+        REQUIRE([toggle isKindOfClass:UISwitch.class] && toggle.enabled);
+        toggle.on=YES;[toggle sendActionsForControlEvents:UIControlEventValueChanged];
+        for(NSString *other in fixtures){
+            if(fixtures[other].hidden!=[other isEqual:key]){finishLab([NSString stringWithFormat:@"FAIL hide %@ vs %@",key,other]);return;}
+        }
+        toggle.on=NO;[toggle sendActionsForControlEvents:UIControlEventValueChanged];
+        REQUIRE(!fixtures[key].hidden);count++;
+    }
+    REQUIRE(count==21);
+    NSMutableDictionary *behaviorState=objc_getAssociatedObject(tabs,&behaviorKey);
+    REQUIRE(behaviorState.count==5);
+    for(NSString *key in behaviorState.allKeys){
+        UISwitch *toggle=(UISwitch *)control(settings.view,[@"fn.switch." stringByAppendingString:key]);
+        REQUIRE([toggle isKindOfClass:UISwitch.class]);
+        toggle.on=YES;[toggle sendActionsForControlEvents:UIControlEventValueChanged];
+        REQUIRE([behaviorState[key] boolValue]);
+    }
+    UISwitch *master=(UISwitch *)control(settings.view,@"fn.switch.master");REQUIRE(master);
+    master.on=NO;[master sendActionsForControlEvents:UIControlEventValueChanged];
+    for(NSNumber *v in behaviorState.allValues)REQUIRE(!v.boolValue);
+    master.on=YES;[master sendActionsForControlEvents:UIControlEventValueChanged];
+    for(NSNumber *v in behaviorState.allValues)REQUIRE(v.boolValue);
+    for(id token in subscriptions)FNRemovePreference(token);
+    for(NSNumber *v in behaviorState.allValues)REQUIRE(!v.boolValue);
+    UIControl *top=control(settings.view,@"fn.top");REQUIRE(top);
+    [top sendActionsForControlEvents:UIControlEventTouchUpInside];
+    UIViewController *page=nav.topViewController;
+    REQUIRE([page.title isEqual:@"书城顶部导航隐藏"]);
+    waitForPage(nav,page,@"TOP",FNGlassTextAndIcon,80,^{
+        for(int i=0;i<5;i++){
+            NSString *key=[NSString stringWithFormat:@"nav.topHidden.%d",i];
+            UISwitch *toggle=(UISwitch *)control(page.view,key);
+            REQUIRE([toggle isKindOfClass:UISwitch.class] && !toggle.isOn);
+            toggle.on=YES;[toggle sendActionsForControlEvents:UIControlEventValueChanged];
+            REQUIRE(fixtures[key].hidden);
+            toggle.on=NO;[toggle sendActionsForControlEvents:UIControlEventValueChanged];
+            REQUIRE(!fixtures[key].hidden);
+        }
+        [nav popViewControllerAnimated:NO];
+        waitForPage(nav,settings,@"TOP RETURN",FNGlassTextAndIcon,80,^{checkStep(nav,tabs,settings,0);});
+    });
 }
 @interface D1App : UIResponder <UIApplicationDelegate>
 @property(nonatomic,strong) UIWindow *window;
@@ -106,13 +218,53 @@ static void checkMenu(UINavigationController *nav,UITabBarController *tabs){
     }
     tabs.viewControllers=pages;
     self.window=[[UIWindow alloc] initWithFrame:UIScreen.mainScreen.bounds];
-    self.window.rootViewController=tabs;[self.window makeKeyAndVisible];
+    UIViewController *root=[UIViewController new];
+    if(looseScenario()){
+        [NSUserDefaults.standardUserDefaults removeObjectForKey:@"fanqiefn.replica.settings.v1"];
+        CGRect bounds=root.view.bounds;
+        testBar=[[UITabBar alloc] initWithFrame:CGRectMake(0,CGRectGetHeight(bounds)-80,CGRectGetWidth(bounds),80)];
+        testBar.autoresizingMask=UIViewAutoresizingFlexibleTopMargin|UIViewAutoresizingFlexibleWidth;
+        NSMutableArray *items=[NSMutableArray array];
+        for(NSString *title in fnBottomLabels().reverseObjectEnumerator)
+            [items addObject:[[UITabBarItem alloc] initWithTitle:title image:nil tag:items.count]];
+        initialItems=[items copy];testBar.items=initialItems;testBar.selectedItem=initialItems[1];
+        UITabBarAppearance *base=[UITabBarAppearance new];[base configureWithOpaqueBackground];
+        base.backgroundEffect=nil;testBar.standardAppearance=base;
+        [root.view addSubview:testBar];
+    }else{
+    [root addChildViewController:tabs];tabs.view.frame=root.view.bounds;
+    tabs.view.autoresizingMask=UIViewAutoresizingFlexibleWidth|UIViewAutoresizingFlexibleHeight;
+    [root.view addSubview:tabs.view];[tabs didMoveToParentViewController:root];
+    UITabBarAppearance *plain=[UITabBarAppearance new];[plain configureWithOpaqueBackground];
+    plain.backgroundEffect=nil;tabs.tabBar.standardAppearance=plain;
+    fixtures=[NSMutableDictionary dictionary];
+    NSArray *section=fnSections().firstObject;
+    for(NSArray *row in section[1]){
+        NSString *key=row[0];if(!key.length)continue;
+        UIView *v=[UIView new];fixtures[key]=v;
+        if(!FNBindHiddenItem(v,key))return NO;
+    }
+    for(int i=0;i<5;i++){
+        UIView *v=[UIView new];fixtures[[NSString stringWithFormat:@"nav.topHidden.%d",i]]=v;
+        if(!FNBindTopItem(v,i))return NO;
+    }
+    [NSUserDefaults.standardUserDefaults setObject:@{@"nav.start":@4} forKey:@"fanqiefn.replica.settings.v1"];
+    subscriptions=[NSMutableArray array];
+    NSMutableDictionary *states=[NSMutableDictionary dictionary];
+    objc_setAssociatedObject(tabs,&behaviorKey,states,OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+    for(NSString *key in @[@"opt.chapterTitle",@"opt.autoplay",@"opt.review",@"opt.badge",@"extra.doubleTap"]){
+        id token=FNRegisterPreference(key,^(BOOL enabled){states[key]=@(enabled);});
+        if(!token)return NO;
+        [subscriptions addObject:token];
+    }
+    }
+    self.window.rootViewController=root;[self.window makeKeyAndVisible];
     dispatch_after(dispatch_time(DISPATCH_TIME_NOW,4*NSEC_PER_SEC),dispatch_get_main_queue(),^{
         UIControl *button=control(self.window,@"fn.device.entry");REQUIRE(button && button.window && !button.hidden);
         [UIView setAnimationsEnabled:NO];
         [button sendActionsForControlEvents:UIControlEventTouchUpInside];
         dispatch_after(dispatch_time(DISPATCH_TIME_NOW,NSEC_PER_SEC),dispatch_get_main_queue(),^{
-            checkMenu((UINavigationController *)tabs.presentedViewController,tabs);
+            checkMenu((UINavigationController *)root.presentedViewController,tabs);
         });
     });
     return YES;

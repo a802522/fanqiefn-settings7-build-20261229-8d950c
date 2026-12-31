@@ -49,8 +49,9 @@ static inline void fnApplyGlassImages(NSMutableDictionary *state,BOOL enabled,FN
     NSArray<UIViewController *> *pages=state[@"baseline"];
     NSArray<NSNumber *> *slots=state[@"slots"];
     NSMutableArray *records=[NSMutableArray array];
-    NSMutableArray *items=[NSMutableArray arrayWithCapacity:pages.count];
+    NSMutableArray *items=[NSMutableArray arrayWithArray:state[@"standaloneItems"]?:@[]];
     NSCountedSet *uses=[NSCountedSet set];
+    for(UITabBarItem *item in items)[uses addObject:item];
     for(UIViewController *page in pages){
         UITabBarItem *item=page.tabBarItem;
         [items addObject:(id)item?:NSNull.null];
